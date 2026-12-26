@@ -3,6 +3,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 import jwt
+from datetime import datetime, timezone
 
 from app.core.database import get_database_session
 from app.core.security import decode_access_token, hash_api_key
@@ -74,8 +75,6 @@ async def verify_api_key(
     if api_key is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or revoked API key")
     if api_key.expires_at is not None:
-        from datetime import datetime, timezone
-
         if api_key.expires_at <= datetime.now(timezone.utc):
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="API key expired")
     api_key.last_used_at = datetime.now(timezone.utc)

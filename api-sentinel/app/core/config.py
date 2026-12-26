@@ -24,6 +24,12 @@ class Settings(BaseSettings):
         default=60,
         alias="ACCESS_TOKEN_EXPIRE_MINUTES",
     )
+    gateway_connect_timeout_seconds: float = Field(default=2.0, alias="GATEWAY_CONNECT_TIMEOUT_SECONDS")
+    gateway_read_timeout_seconds: float = Field(default=30.0, alias="GATEWAY_READ_TIMEOUT_SECONDS")
+    gateway_max_request_bytes: int = Field(default=10_485_760, alias="GATEWAY_MAX_REQUEST_BYTES")
+    gateway_max_response_bytes: int = Field(default=10_485_760, alias="GATEWAY_MAX_RESPONSE_BYTES")
+    gateway_health_interval_seconds: float = Field(default=30.0, alias="GATEWAY_HEALTH_INTERVAL_SECONDS")
+    gateway_health_timeout_seconds: float = Field(default=2.0, alias="GATEWAY_HEALTH_TIMEOUT_SECONDS")
 
     model_config = SettingsConfigDict(
         env_file=".env",

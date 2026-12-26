@@ -135,6 +135,7 @@ async def create_instance(
         base_url=payload.base_url,
         is_active=True,
         health_status=HealthStatus.UNKNOWN,
+        health_check_path=payload.health_check_path,
     )
     session.add(instance)
     await session.commit()

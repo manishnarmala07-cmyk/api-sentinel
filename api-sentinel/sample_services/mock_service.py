@@ -1,7 +1,7 @@
 import asyncio
 import os
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, Response
 
 
 INSTANCE_NAME = os.getenv("INSTANCE_NAME", "mock-service-1")
@@ -19,17 +19,24 @@ PRODUCTS = [
 
 
 @app.get("/health")
-async def health():
+async def health(response: Response):
+    response.headers["X-Backend-Instance"] = INSTANCE_NAME
     return {"status": "healthy", "instance": INSTANCE_NAME}
 
 
 @app.get("/products")
-async def products():
-    return {"instance": INSTANCE_NAME, "products": PRODUCTS}
+async def products(request: Request, response: Response):
+    response.headers["X-Backend-Instance"] = INSTANCE_NAME
+    return {
+        "instance": INSTANCE_NAME,
+        "products": PRODUCTS,
+        "query": dict(request.query_params),
+    }
 
 
 @app.get("/products/{product_id}")
-async def product(product_id: int):
+async def product(product_id: int, response: Response):
+    response.headers["X-Backend-Instance"] = INSTANCE_NAME
     for item in PRODUCTS:
         if item["id"] == product_id:
             return {"instance": INSTANCE_NAME, "product": item}
@@ -42,6 +49,27 @@ async def product(product_id: int):
 async def slow():
     await asyncio.sleep(float(os.getenv("SLOW_DELAY_SECONDS", "2")))
     return {"instance": INSTANCE_NAME, "status": "completed"}
+
+
+@app.post("/echo")
+async def echo(request: Request, response: Response):
+    response.headers["X-Backend-Instance"] = INSTANCE_NAME
+    content_type = request.headers.get("content-type", "")
+    body = await request.body()
+    if "application/json" in content_type:
+        try:
+            parsed = await request.json()
+        except Exception:
+            parsed = None
+    else:
+        parsed = None
+    return {
+        "instance": INSTANCE_NAME,
+        "query": dict(request.query_params),
+        "content_type": content_type,
+        "body_text": body.decode("utf-8", errors="replace"),
+        "json": parsed,
+    }
 
 
 @app.get("/error")

@@ -172,6 +172,10 @@ class ServiceInstance(Base, UUIDMixin):
         nullable=False,
         default=utc_now,
     )
+    health_check_path: Mapped[str] = mapped_column(String(2048), default="/health", nullable=False)
+    last_health_check_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_health_status_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    health_check_latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     service: Mapped["Service"] = relationship(back_populates="instances")
 

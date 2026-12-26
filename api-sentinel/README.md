@@ -93,3 +93,63 @@ Part 2 provides:
 - Database-backed rate-limit policy configuration
 
 API forwarding, runtime rate limiting, caching, load balancing, analytics, and circuit breakers are not implemented in Part 2.
+
+## Part 3 gateway
+
+Configure gateway and health settings in `.env`:
+
+```text
+GATEWAY_CONNECT_TIMEOUT_SECONDS=2
+GATEWAY_READ_TIMEOUT_SECONDS=30
+GATEWAY_MAX_REQUEST_BYTES=10485760
+GATEWAY_MAX_RESPONSE_BYTES=10485760
+GATEWAY_HEALTH_INTERVAL_SECONDS=30
+GATEWAY_HEALTH_TIMEOUT_SECONDS=2
+```
+
+Part 3 provides:
+
+- API-key-authenticated reverse proxy routing
+- Tenant-isolated service resolution
+- Shared round-robin counters through Redis
+- In-memory round-robin fallback
+- Reusable HTTPX AsyncClient connection pooling
+- Local and public destination validation
+- Periodic backend health checks
+- Gateway status and timeout handling
+- Correlation and routing metadata logging
+
+Gateway format:
+
+```text
+/gateway/{service_slug}/{path}
+```
+
+Example:
+
+```powershell
+curl.exe -H "X-API-Key: <complete-api-key>" `
+  http://127.0.0.1:8000/gateway/product-service/products
+```
+
+Run all three mock backends:
+
+```powershell
+$env:INSTANCE_NAME="mock-service-1"
+uvicorn sample_services.mock_service:app --port 8001
+
+$env:INSTANCE_NAME="mock-service-2"
+uvicorn sample_services.mock_service:app --port 8002
+
+$env:INSTANCE_NAME="mock-service-3"
+uvicorn sample_services.mock_service:app --port 8003
+```
+
+Send 30 gateway requests:
+
+```powershell
+$env:API_SENTINEL_API_KEY="<complete-api-key>"
+python scripts/gateway_demo.py --organization-slug product-service --requests 30
+```
+
+Part 3 does not implement runtime rate limiting, caching, retries, circuit breakers, or analytics ingestion.

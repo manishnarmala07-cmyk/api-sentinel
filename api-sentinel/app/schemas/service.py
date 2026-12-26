@@ -17,10 +17,18 @@ def validate_backend_url(url: str) -> str:
         raise ValueError("Credentials are not allowed in backend URLs")
 
     hostname = parsed.hostname.lower()
+    if parsed.query or parsed.fragment or (parsed.path not in {"", "/"}):
+        raise ValueError("Backend URL must contain only an origin")
     settings = get_settings()
     if hostname in {"localhost", "127.0.0.1", "::1"}:
         if settings.app_env.lower() not in {"development", "test"}:
             raise ValueError("Localhost backend destinations are not allowed in public environments")
+        if url.rstrip("/") not in {
+            "http://127.0.0.1:8001",
+            "http://127.0.0.1:8002",
+            "http://127.0.0.1:8003",
+        }:
+            raise ValueError("Localhost destination is not in the development allowlist")
         return url.rstrip("/")
 
     try:
@@ -67,6 +75,7 @@ class ServiceResponse(BaseModel):
 class ServiceInstanceCreate(BaseModel):
     instance_name: str = Field(min_length=2, max_length=200)
     base_url: str = Field(min_length=1, max_length=2048)
+    health_check_path: str = Field(default="/health", min_length=1, max_length=2048)
 
     @model_validator(mode="after")
     def approved_destination(self):
@@ -78,6 +87,7 @@ class ServiceInstanceUpdate(BaseModel):
     instance_name: str | None = Field(default=None, min_length=2, max_length=200)
     base_url: str | None = Field(default=None, min_length=1, max_length=2048)
     is_active: bool | None = None
+    health_check_path: str | None = Field(default=None, min_length=1, max_length=2048)
 
     @model_validator(mode="after")
     def approved_destination(self):
@@ -93,6 +103,10 @@ class ServiceInstanceResponse(BaseModel):
     base_url: str
     is_active: bool
     health_status: HealthStatus
+    health_check_path: str
+    last_health_check_at: datetime | None
+    last_health_status_code: int | None
+    health_check_latency_ms: int | None
     created_at: datetime
 
     model_config = {"from_attributes": True}
