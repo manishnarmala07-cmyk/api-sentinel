@@ -4,9 +4,15 @@ from uuid import uuid4
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.encoders import jsonable_encoder
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.routes.health import router as health_router
+from app.api.routes.auth import router as auth_router
+from app.api.routes.organizations import router as organizations_router
+from app.api.routes.api_keys import router as api_keys_router
+from app.api.routes.services import router as services_router
+from app.api.routes.rate_limit_policies import router as rate_limit_policies_router
 from app.core.config import get_settings
 from app.core.database import close_database, get_database_engine
 from app.core.logging import configure_logging, get_logger
@@ -75,7 +81,7 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
         status_code=422,
         content={
             "error": "validation_error",
-            "detail": exc.errors(),
+            "detail": jsonable_encoder(exc.errors()),
             "correlation_id": getattr(request.state, "correlation_id", None),
         },
     )
@@ -120,3 +126,8 @@ async def root():
 
 
 app.include_router(health_router, prefix="/api/v1", tags=["Health"])
+app.include_router(auth_router, prefix="/api/v1")
+app.include_router(organizations_router, prefix="/api/v1")
+app.include_router(api_keys_router, prefix="/api/v1")
+app.include_router(services_router, prefix="/api/v1")
+app.include_router(rate_limit_policies_router, prefix="/api/v1")
