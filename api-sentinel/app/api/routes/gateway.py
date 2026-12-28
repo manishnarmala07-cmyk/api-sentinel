@@ -16,6 +16,9 @@ from app.core.destination_security import validate_destination
 from app.core.gateway_routing import next_round_robin_index
 from app.core.logging import get_logger
 from app.models.entities import APIKey, HealthStatus, Service, ServiceInstance
+from app.core.rate_limiting import RateLimiter
+from app.core.rate_limit_policy_resolver import resolve_policy
+from app.core.response_cache import CachedResponse, ResponseCache
 
 
 router = APIRouter(prefix="/gateway", tags=["Gateway"])
@@ -91,8 +94,6 @@ async def get_gateway_context(
         .order_by(ServiceInstance.created_at, ServiceInstance.id)
     )
     instances = list(result.scalars().all())
-    if not instances:
-        raise GatewayHTTPError(503, "No healthy backend instances available")
     return service, instances
 
 
@@ -118,6 +119,135 @@ async def gateway(
     correlation_id = getattr(request.state, "correlation_id", str(request.headers.get("X-Correlation-ID", "")))
     try:
         service, instances = await get_gateway_context(session, api_key, service_slug)
+
+        redis_client = getattr(request.app.state, "redis_client", None)
+        policy = await resolve_policy(session, api_key.organization_id, service.id)
+        policy_id = policy.id if policy else UUID("00000000-0000-0000-0000-000000000001")
+        algorithm = policy.algorithm.value if policy else "fixed_window"
+        capacity = policy.capacity if policy else 100
+        window_seconds = policy.time_window_seconds if policy else 60
+        refill_rate = policy.refill_rate if policy else None
+
+        try:
+            decision = await RateLimiter(redis_client).evaluate(
+                algorithm,
+                policy_id,
+                api_key.organization_id,
+                api_key.id,
+                service.id,
+                capacity,
+                window_seconds,
+                refill_rate,
+            )
+        except Exception:
+            logger.error(
+                "Rate limiter infrastructure failure",
+                extra={
+                    "correlation_id": correlation_id,
+                    "organization_id": str(api_key.organization_id),
+                    "api_key_id": str(api_key.id),
+                    "infrastructure_error_category": "redis_unavailable",
+                },
+            )
+            return gateway_error_response(
+                503,
+                "Rate limiting infrastructure unavailable",
+                correlation_id,
+                started,
+                api_key,
+                service,
+                None,
+            )
+
+        rate_headers = {
+            "X-RateLimit-Limit": str(decision.limit),
+            "X-RateLimit-Remaining": str(decision.remaining),
+            "X-RateLimit-Reset": str(decision.reset_seconds),
+            "X-Correlation-ID": correlation_id,
+        }
+        if not decision.allowed:
+            logger.warning(
+                "Request rate limited",
+                extra={
+                    "correlation_id": correlation_id,
+                    "organization_id": str(api_key.organization_id),
+                    "api_key_id": str(api_key.id),
+                    "service_id": str(service.id),
+                    "rate_limit_allowed": False,
+                    "rate_limit_algorithm": decision.algorithm,
+                    "rate_limit_policy_id": decision.policy_id,
+                    "cache_status": "BYPASS",
+                    "status_code": 429,
+                },
+            )
+            return JSONResponse(
+                status_code=429,
+                headers={
+                    **rate_headers,
+                    "Retry-After": str(decision.retry_after_seconds),
+                    "X-Cache": "BYPASS",
+                },
+                content={
+                    "error": "rate_limit_exceeded",
+                    "message": "Too many requests",
+                    "policy_id": decision.policy_id,
+                    "algorithm": decision.algorithm,
+                    "retry_after": decision.retry_after_seconds,
+                    "correlation_id": correlation_id,
+                },
+            )
+
+        cache_status = "BYPASS"
+        cache = ResponseCache(redis_client)
+        cache_key = None
+        settings = get_settings()
+        cache_eligible = (
+            request.method == "GET"
+            and service.cache_enabled
+            and "set-cookie" not in {name.lower() for name in request.headers}
+        )
+        if cache_eligible:
+            try:
+                namespace = await cache.namespace(api_key.organization_id, service.id)
+                cache_key = cache.key(
+                    api_key.organization_id,
+                    service.id,
+                    request.method,
+                    f"/{path.lstrip('/')}",
+                    request.url.query,
+                    namespace,
+                    api_key.id,
+                )
+                cached = await cache.get(cache_key)
+                if cached is not None:
+                    logger.info(
+                        "Gateway cache hit",
+                        extra={
+                            "correlation_id": correlation_id,
+                            "organization_id": str(api_key.organization_id),
+                            "api_key_id": str(api_key.id),
+                            "service_id": str(service.id),
+                            "cache_status": "HIT",
+                            "gateway_response_time_ms": int((time.monotonic() - started) * 1000),
+                            "upstream_response_time_ms": 0,
+                        },
+                    )
+                    headers = dict(cached.headers)
+                    headers["X-Correlation-ID"] = correlation_id
+                    headers["X-Cache"] = "HIT"
+                    headers.update(rate_headers)
+                    return Response(
+                        content=cached.body,
+                        status_code=cached.status_code,
+                        headers=response_headers(httpx.Headers(headers)),
+                        media_type=headers.get("content-type"),
+                    )
+                cache_status = "MISS"
+            except Exception:
+                cache_status = "BYPASS"
+
+        if not instances:
+            raise GatewayHTTPError(503, "No healthy backend instances available")
         index = await next_round_robin_index(
             getattr(request.app.state, "redis_client", None),
             api_key.organization_id,
@@ -186,6 +316,34 @@ async def gateway(
                 instance,
             )
 
+        if cache_status == "MISS" and cache_key is not None:
+            upstream_headers = {name.lower(): value for name, value in upstream.headers.multi_items()}
+            cache_control = upstream_headers.get("cache-control", "")
+            is_private = "private" in cache_control.lower() or "no-store" in cache_control.lower()
+            vary = upstream_headers.get("vary")
+            has_set_cookie = "set-cookie" in upstream_headers
+            cacheable = (
+                200 <= upstream.status_code < 300
+                and len(content) <= min(service.max_cacheable_response_bytes, settings.gateway_cache_max_response_bytes)
+                and not is_private
+                and not has_set_cookie
+                and vary is None
+            )
+            if cacheable:
+                safe_headers = response_headers(upstream.headers)
+                await cache.set(
+                    cache_key,
+                    CachedResponse(
+                        status_code=upstream.status_code,
+                        body=content,
+                        headers=safe_headers,
+                        created_at=time.time(),
+                    ),
+                    service.cache_ttl_seconds,
+                )
+            else:
+                cache_status = "BYPASS"
+
         elapsed_ms = int((time.monotonic() - started) * 1000)
         logger.info(
             "Gateway request routed",
@@ -201,12 +359,18 @@ async def gateway(
                 "gateway_response_time_ms": elapsed_ms,
                 "upstream_response_time_ms": upstream_time_ms,
                 "routing_outcome": "forwarded",
+                "rate_limit_allowed": True,
+                "rate_limit_algorithm": decision.algorithm,
+                "rate_limit_policy_id": decision.policy_id,
+                "cache_status": cache_status,
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             },
         )
         headers = response_headers(upstream.headers)
         headers["X-Correlation-ID"] = correlation_id
         headers["X-Backend-Instance"] = instance.instance_name
+        headers["X-Cache"] = cache_status
+        headers.update({name: value for name, value in rate_headers.items() if name != "X-Correlation-ID"})
         return Response(
             content=content if request.method != "HEAD" else None,
             status_code=upstream.status_code,

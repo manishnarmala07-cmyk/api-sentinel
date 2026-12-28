@@ -50,6 +50,9 @@ class ServiceCreate(BaseModel):
     slug: str | None = Field(default=None, min_length=2, max_length=200)
     description: str | None = Field(default=None, max_length=2000)
     request_timeout_seconds: int = Field(default=30, gt=0, le=300)
+    cache_enabled: bool = False
+    cache_ttl_seconds: int = Field(default=60, gt=0, le=86400)
+    max_cacheable_response_bytes: int = Field(default=1_048_576, gt=0, le=10_485_760)
 
 
 class ServiceUpdate(BaseModel):
@@ -57,6 +60,9 @@ class ServiceUpdate(BaseModel):
     description: str | None = Field(default=None, max_length=2000)
     request_timeout_seconds: int | None = Field(default=None, gt=0, le=300)
     is_active: bool | None = None
+    cache_enabled: bool | None = None
+    cache_ttl_seconds: int | None = Field(default=None, gt=0, le=86400)
+    max_cacheable_response_bytes: int | None = Field(default=None, gt=0, le=10_485_760)
 
 
 class ServiceResponse(BaseModel):
@@ -67,6 +73,9 @@ class ServiceResponse(BaseModel):
     description: str | None
     is_active: bool
     request_timeout_seconds: int
+    cache_enabled: bool
+    cache_ttl_seconds: int
+    max_cacheable_response_bytes: int
     created_at: datetime
 
     model_config = {"from_attributes": True}

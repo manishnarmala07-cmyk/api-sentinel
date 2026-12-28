@@ -135,6 +135,9 @@ class Service(Base, UUIDMixin, TimestampMixin):
         default=30,
         nullable=False,
     )
+    cache_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    cache_ttl_seconds: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
+    max_cacheable_response_bytes: Mapped[int] = mapped_column(Integer, default=1_048_576, nullable=False)
 
     organization: Mapped["Organization"] = relationship(back_populates="services")
     instances: Mapped[list["ServiceInstance"]] = relationship(

@@ -30,6 +30,8 @@ class Settings(BaseSettings):
     gateway_max_response_bytes: int = Field(default=10_485_760, alias="GATEWAY_MAX_RESPONSE_BYTES")
     gateway_health_interval_seconds: float = Field(default=30.0, alias="GATEWAY_HEALTH_INTERVAL_SECONDS")
     gateway_health_timeout_seconds: float = Field(default=2.0, alias="GATEWAY_HEALTH_TIMEOUT_SECONDS")
+    redis_rate_limit_failure_strategy: str = Field(default="fail_closed", alias="REDIS_RATE_LIMIT_FAILURE_STRATEGY")
+    gateway_cache_max_response_bytes: int = Field(default=1_048_576, alias="GATEWAY_CACHE_MAX_RESPONSE_BYTES")
 
     model_config = SettingsConfigDict(
         env_file=".env",

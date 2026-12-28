@@ -16,6 +16,7 @@ PRODUCTS = [
     {"id": 2, "name": "Mechanical Keyboard", "price": 89.99},
     {"id": 3, "name": "USB-C Hub", "price": 49.99},
 ]
+INVOCATION_COUNT = 0
 
 
 @app.get("/health")
@@ -26,12 +27,50 @@ async def health(response: Response):
 
 @app.get("/products")
 async def products(request: Request, response: Response):
+    global INVOCATION_COUNT
+    INVOCATION_COUNT += 1
+    delay_seconds = float(os.getenv("MOCK_RESPONSE_DELAY_SECONDS", "0"))
+    await asyncio.sleep(delay_seconds)
     response.headers["X-Backend-Instance"] = INSTANCE_NAME
     return {
         "instance": INSTANCE_NAME,
         "products": PRODUCTS,
         "query": dict(request.query_params),
+        "invocation_count": INVOCATION_COUNT,
     }
+
+
+@app.get("/invocations")
+async def invocations(response: Response):
+    response.headers["X-Backend-Instance"] = INSTANCE_NAME
+    return {"instance": INSTANCE_NAME, "invocation_count": INVOCATION_COUNT}
+
+
+@app.post("/invocations/reset")
+async def reset_invocations(response: Response):
+    global INVOCATION_COUNT
+    INVOCATION_COUNT = 0
+    response.headers["X-Backend-Instance"] = INSTANCE_NAME
+    return {"instance": INSTANCE_NAME, "invocation_count": INVOCATION_COUNT}
+
+
+@app.patch("/products/{product_id}")
+async def update_product(product_id: int, request: Request, response: Response):
+    response.headers["X-Backend-Instance"] = INSTANCE_NAME
+    payload = await request.json()
+    for item in PRODUCTS:
+        if item["id"] == product_id:
+            item.update(payload)
+            return {"instance": INSTANCE_NAME, "product": item}
+    from fastapi import HTTPException
+    raise HTTPException(status_code=404, detail="Product not found")
+
+
+@app.get("/non-cacheable")
+async def non_cacheable(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Backend-Instance"] = INSTANCE_NAME
+    return {"instance": INSTANCE_NAME, "cache": "disabled"}
 
 
 @app.get("/products/{product_id}")

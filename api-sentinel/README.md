@@ -153,3 +153,36 @@ python scripts/gateway_demo.py --organization-slug product-service --requests 30
 ```
 
 Part 3 does not implement runtime rate limiting, caching, retries, circuit breakers, or analytics ingestion.
+
+## Part 4 traffic control
+
+Part 4 adds:
+
+- Fixed window, sliding window, and token bucket Redis rate limiting
+- Service-specific policies that take precedence over organization defaults
+- HTTP `429` responses with `Retry-After` and rate-limit headers
+- Fail-closed Redis infrastructure behavior
+- Tenant-isolated GET response caching
+- Configurable service cache TTL and maximum body size
+- Cache namespace invalidation
+- `X-Cache: HIT`, `MISS`, or `BYPASS`
+
+Caching and quota enforcement require Redis. If Redis is unavailable, gateway rate-limit checks fail closed with HTTP `503`.
+
+Service cache fields:
+
+```json
+{
+  "cache_enabled": true,
+  "cache_ttl_seconds": 60,
+  "max_cacheable_response_bytes": 1048576
+}
+```
+
+Run the preliminary benchmark:
+
+```powershell
+python scripts/part4_benchmark.py --api-key "<complete-api-key>" --requests 30
+```
+
+An actual local benchmark report is available in [docs/PART_4_BENCHMARK.md](docs/PART_4_BENCHMARK.md).

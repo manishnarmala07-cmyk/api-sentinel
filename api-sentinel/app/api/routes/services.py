@@ -17,6 +17,8 @@ from app.schemas.service import (
     ServiceResponse,
     ServiceUpdate,
 )
+from app.core.response_cache import ResponseCache
+from app.core.redis import get_redis_client
 
 
 router = APIRouter(prefix="/organizations/{organization_id}/services", tags=["Services"])
@@ -41,6 +43,9 @@ async def create_service(
         description=payload.description,
         is_active=True,
         request_timeout_seconds=payload.request_timeout_seconds,
+        cache_enabled=payload.cache_enabled,
+        cache_ttl_seconds=payload.cache_ttl_seconds,
+        max_cacheable_response_bytes=payload.max_cacheable_response_bytes,
     )
     session.add(service)
     try:
@@ -99,10 +104,14 @@ async def update_service(
 ):
     await require_membership(organization_id, OrganizationRole.ADMIN, current_user, session)
     service = await get_tenant_service(session, organization_id, service_id)
-    for field, value in payload.model_dump(exclude_unset=True).items():
+    updates = payload.model_dump(exclude_unset=True)
+    for field, value in updates.items():
         setattr(service, field, value)
     await session.commit()
     await session.refresh(service)
+    if {"cache_enabled", "cache_ttl_seconds", "max_cacheable_response_bytes"} & set(updates):
+        redis_client = get_redis_client()
+        await ResponseCache(redis_client).invalidate_service(organization_id, service_id)
     return service
 
 
@@ -117,6 +126,20 @@ async def deactivate_service(
     service = await get_tenant_service(session, organization_id, service_id)
     service.is_active = False
     await session.commit()
+    redis_client = get_redis_client()
+    await ResponseCache(redis_client).invalidate_service(organization_id, service_id)
+
+
+@router.post("/{service_id}/cache/invalidate", status_code=status.HTTP_204_NO_CONTENT)
+async def invalidate_service_cache(
+    organization_id: UUID,
+    service_id: UUID,
+    session: AsyncSession = Depends(get_database_session),
+    current_user: User = Depends(get_current_user),
+):
+    await require_membership(organization_id, OrganizationRole.ADMIN, current_user, session)
+    await get_tenant_service(session, organization_id, service_id)
+    await ResponseCache(get_redis_client()).invalidate_service(organization_id, service_id)
 
 
 @router.post("/{service_id}/instances", response_model=ServiceInstanceResponse, status_code=status.HTTP_201_CREATED)
