@@ -1,7 +1,6 @@
 import hashlib
 import json
 from dataclasses import dataclass
-from typing import Iterable
 from uuid import UUID
 
 from redis.asyncio import Redis
@@ -28,8 +27,10 @@ class ResponseCache:
         query: str,
         version: str = "v1",
         api_key_id: UUID | None = None,
+        vary_headers: dict[str, str] | None = None,
     ) -> str:
-        identity = f"{api_key_id or 'anonymous'}|{method.upper()}|{path}|{query}"
+        vary = json.dumps(vary_headers or {}, sort_keys=True, separators=(",", ":"))
+        identity = f"{api_key_id or 'anonymous'}|{method.upper()}|{path}|{query}|{vary}"
         digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()
         return f"api-sentinel:cache:{version}:{organization_id}:{service_id}:{digest}"
 
@@ -41,8 +42,8 @@ class ResponseCache:
         value = await self.redis.get(key)
         if value:
             return value
-        await self.redis.set(key, "1")
-        return "1"
+        await self.redis.set(key, "1", nx=True)
+        return await self.redis.get(key) or "1"
 
     async def invalidate_service(self, organization_id: UUID, service_id: UUID) -> None:
         key = self.service_namespace_key(organization_id, service_id)

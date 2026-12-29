@@ -42,7 +42,15 @@ def client(test_engine):
 
     app.dependency_overrides[get_database_session] = override_database_session
     with TestClient(app) as test_client:
-        yield test_client
+        previous_event_mode = app.state.request_event_mode
+        previous_event_factory = app.state.analytics_session_factory
+        app.state.request_event_mode = "direct"
+        app.state.analytics_session_factory = session_factory
+        try:
+            yield test_client
+        finally:
+            app.state.request_event_mode = previous_event_mode
+            app.state.analytics_session_factory = previous_event_factory
     app.dependency_overrides.clear()
 
 

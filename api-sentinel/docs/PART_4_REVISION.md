@@ -8,8 +8,8 @@ Part 4 adds distributed traffic control:
 - Exact sliding-window Redis sorted sets
 - Redis token buckets
 - Service-over-organization policy precedence
-- Per-API-key and per-organization/service quota isolation
-- Fail-closed Redis failure handling
+- Per-API-key and organization/service quota isolation
+- Configurable Redis failure behavior (fail-closed by default)
 - HTTP 429 and retry metadata
 - Tenant-isolated response caching
 - Service cache configuration and namespace invalidation
@@ -44,26 +44,28 @@ The resolver uses deterministic precedence:
 Redis state keys include:
 
 - Policy ID
+- Rate-limit configuration fingerprint (algorithm, capacity, window, refill rate)
 - Organization ID
 - API key ID
 - Service ID or organization scope
 
-Policy changes use the policy ID in the key, preventing one policy change from silently reinterpreting old state.
+The fingerprint gives changed policy settings fresh state rather than reinterpreting existing counters. Redis server time is read inside each Lua script, keeping window/refill evaluation consistent across gateway workers.
 
 ## 4. Fixed Window
 
-Fixed-window uses an Redis key containing an integer counter.
+Fixed-window uses an integer counter in a key scoped to the current epoch-aligned window.
 
 Behavior:
 
 ```text
-counter = INCR(key)
-if first request: EXPIRE(key, window)
+window_id = floor(redis_time / window_seconds)
+counter = INCR(key + ":" + window_id)
+if first request: expire at the next window boundary
 if counter <= capacity: allow
 else reject
 ```
 
-The Lua script performs increment and expiration atomically.
+The Lua script computes Redis time, increments, and sets expiration atomically. As with fixed-window algorithms generally, a burst can occur at both ends of a boundary.
 
 Advantages:
 
@@ -130,7 +132,7 @@ The fixed-window script increments and sets expiration together. This prevents a
 
 ## 8. Redis Failure Strategy
 
-Redis failures fail closed.
+Redis failures fail closed by default. Set `REDIS_RATE_LIMIT_FAILURE_STRATEGY=fail_open` to continue without enforcing quota; the gateway marks this with `X-RateLimit-Status: unavailable` and logs the Redis failure. This trades enforcement for availability.
 
 The gateway returns HTTP `503` with:
 
@@ -141,7 +143,7 @@ The gateway returns HTTP `503` with:
 }
 ```
 
-This is safer than fail-open for public access. A silent fail-open implementation could allow unbounded abuse.
+Fail-open is explicitly configurable, not silent. A fail-open deployment can allow unbounded traffic while Redis is unavailable.
 
 ## 9. HTTP 429
 
@@ -173,8 +175,9 @@ Cache keys include:
 - HTTP method
 - Request path
 - Complete query string
+- `Accept`, `Accept-Language`, and `Accept-Encoding`
 
-Duplicate query parameters are preserved by using the original normalized request query.
+Duplicate query parameters are preserved by including the request query string.
 
 ## 11. Cache Eligibility
 
@@ -186,12 +189,14 @@ Initially only explicitly enabled:
 
 Responses are excluded for:
 
-- Private or no-store cache control
+- Request `Cache-Control: no-cache` or `no-store`
+- Response `Cache-Control: private`, `no-store`, or `no-cache`
 - Set-Cookie
-- Vary headers
+- Any response `Vary` header
 - Non-GET methods
 - Error responses
 - Oversized responses
+- Requests carrying Authorization or Cookie
 
 The API key ID is included to avoid identity-sensitive leakage.
 
@@ -219,7 +224,7 @@ A cache stampede occurs when many requests miss the same key and each calls the 
 
 The implementation has distributed lock helpers with `SET NX`, expiry, and ownership-safe release. They are infrastructure primitives ready for a future gateway integration.
 
-For the current implementation, stampede prevention is not placed in the forwarding path because the lock would require carefully coordinated cache-miss waiting and test coverage.
+**Deferred:** cache stampede protection is not implemented in the gateway forwarding path. Concurrent misses can each call the backend; the existing lock helpers are not wired into request coalescing and do not count as stampede protection.
 
 ## 14. Structured Metadata
 
@@ -259,14 +264,45 @@ python scripts/part4_benchmark.py --api-key "<complete-api-key>" --requests 30
 The script reports:
 
 - Total requests
+- Accepted and rejected request counts
 - HTTP statuses
 - Cache hits and misses
+- Cache hit ratio
+- Latest backend invocation counter when exposed in the response payload
 - Average latency
 - P95 latency
 
 Use identical warm-up, delay, and request limits for cache-enabled comparisons. Report cold and warm cache separately.
 
-## 17. Interview Questions
+## 17. Manual Demonstrations
+
+Run the three standalone Redis-backed algorithm demonstrations:
+
+```powershell
+python -m scripts.part4_rate_limit_demo --algorithm fixed_window --capacity 5 --window-seconds 10 --requests 7
+python -m scripts.part4_rate_limit_demo --algorithm sliding_window --capacity 5 --window-seconds 10 --requests 7
+python -m scripts.part4_rate_limit_demo --algorithm token_bucket --capacity 5 --window-seconds 10 --refill-rate 5 --requests 7
+```
+
+Use `--wait-after-reject` to show a follow-up decision after the indicated retry period. For the cache flow, set `API_SENTINEL_API_KEY` and run:
+
+```powershell
+python scripts/part4_cache_demo.py --requests 3
+```
+
+The cache demonstration prints cache status, latency, and backend invocation information when the response exposes it. It can also exercise explicit invalidation with `--invalidate-url` and `API_SENTINEL_JWT`.
+
+## 18. Automated Verification
+
+Run the Part 4 tests with:
+
+```powershell
+pytest -q tests/test_part4.py
+```
+
+The Lua algorithm, concurrency, TTL, and cache-invalidation tests use real Redis logical database 15 with generated tenant/policy identifiers. They remove only their own keys and do not flush the database. Gateway tests cover service-over-organization policy precedence, quota consumption on cache hits, 429-before-upstream behavior, fail-open/fail-closed Redis errors, write invalidation, and cache eligibility exclusions.
+
+## 19. Interview Questions
 
 ### Fixed window versus sliding window?
 

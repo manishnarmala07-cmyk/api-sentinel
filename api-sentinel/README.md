@@ -158,16 +158,37 @@ Part 3 does not implement runtime rate limiting, caching, retries, circuit break
 
 Part 4 adds:
 
-- Fixed window, sliding window, and token bucket Redis rate limiting
+- Epoch-aligned fixed window, exact sliding window, and token bucket Redis rate limiting
 - Service-specific policies that take precedence over organization defaults
 - HTTP `429` responses with `Retry-After` and rate-limit headers
-- Fail-closed Redis infrastructure behavior
+- Configurable fail-closed (default) or fail-open rate-limit behavior when Redis is unavailable
 - Tenant-isolated GET response caching
 - Configurable service cache TTL and maximum body size
-- Cache namespace invalidation
+- Cache namespace invalidation on demand and after service updates/writes
 - `X-Cache: HIT`, `MISS`, or `BYPASS`
 
-Caching and quota enforcement require Redis. If Redis is unavailable, gateway rate-limit checks fail closed with HTTP `503`.
+Rate limiting and caching require Redis. When Redis is unavailable, rate-limit checks return HTTP `503` by default. Set `REDIS_RATE_LIMIT_FAILURE_STRATEGY=fail_open` to allow requests through with `X-RateLimit-Status: unavailable`; this is an availability-versus-enforcement trade-off.
+
+### Demonstrations
+
+Run one demonstration for each rate-limit algorithm. The scripts use unique IDs so each run starts with isolated quota state:
+
+```powershell
+python -m scripts.part4_rate_limit_demo --algorithm fixed_window --capacity 5 --window-seconds 10 --requests 7
+python -m scripts.part4_rate_limit_demo --algorithm sliding_window --capacity 5 --window-seconds 10 --requests 7
+python -m scripts.part4_rate_limit_demo --algorithm token_bucket --capacity 5 --window-seconds 10 --refill-rate 5 --requests 7
+```
+
+Add `--wait-after-reject` to wait for one rejected request's retry interval and show the next decision.
+
+With the API and mock backend running, set the complete API key and demonstrate a cache miss followed by hits:
+
+```powershell
+$env:API_SENTINEL_API_KEY="<complete-api-key>"
+python scripts/part4_cache_demo.py --requests 3
+```
+
+The cache demo can also accept `--invalidate-url <service-cache-invalidation-endpoint>` and `API_SENTINEL_JWT` to demonstrate an authorized invalidation and the next miss.
 
 Service cache fields:
 
@@ -179,10 +200,52 @@ Service cache fields:
 }
 ```
 
-Run the preliminary benchmark:
+Run the preliminary benchmark against the same gateway endpoint:
 
 ```powershell
 python scripts/part4_benchmark.py --api-key "<complete-api-key>" --requests 30
 ```
 
 An actual local benchmark report is available in [docs/PART_4_BENCHMARK.md](docs/PART_4_BENCHMARK.md).
+
+## Part 5 fault tolerance and asynchronous events
+
+Part 5 adds:
+
+- Per-instance Redis circuit breakers with atomic closed/open/half-open transitions
+- Bounded retries for safe requests, or other methods carrying `Idempotency-Key`
+- Exponential backoff with jitter, a total attempt limit, and a retry time budget
+- One redacted request event per `/gateway/*` request, including cache hits, quota rejections, and gateway errors
+- Redis Streams consumer-group processing into PostgreSQL `request_events`
+- Idempotent batch inserts, pending-message recovery, and dead-lettering
+- Authenticated queue statistics at `GET /api/v1/analytics/queue`
+- A switch between queued analytics (default) and synchronous direct writes
+
+Apply the new additive database migration before starting the gateway or worker:
+
+```powershell
+alembic upgrade head
+alembic current
+```
+
+Start the request-event worker in a separate PowerShell window:
+
+```powershell
+python -m app.workers.request_event_worker
+```
+
+`REQUEST_EVENT_MODE=queued` writes to a bounded Redis Stream; the worker commits batches to PostgreSQL before acknowledging messages. `REQUEST_EVENT_MODE=direct` writes rows synchronously from the gateway and is intended for comparing request-path cost. Direct-write failures are logged and do not change the gateway response.
+
+Circuit breaker and retry controls are environment variables; see [.env.example](.env.example). Retries use at most `GATEWAY_MAX_ATTEMPTS` total attempts within `GATEWAY_RETRY_TIME_BUDGET_SECONDS`. `GET`, `HEAD`, and `OPTIONS` are retryable by default; other methods require an `Idempotency-Key`. Internal attempts do not consume additional client rate-limit quota.
+
+Request events exclude request headers, bodies, and query strings. Endpoints use the route template, and error categories come from a fixed set so credentials and sensitive query values are not copied into analytics records.
+
+Queue size, consumer-group pending count, and dead-letter count are available to authenticated users:
+
+```powershell
+$env:API_SENTINEL_JWT="<user-access-token>"
+Invoke-RestMethod -Headers @{ Authorization = "Bearer $env:API_SENTINEL_JWT" } `
+  http://127.0.0.1:8000/api/v1/analytics/queue
+```
+
+See [docs/PART_5_REVISION.md](docs/PART_5_REVISION.md) for delivery semantics, trade-offs, tests, and the backend/worker recovery demonstration.

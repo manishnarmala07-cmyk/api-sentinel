@@ -1,7 +1,7 @@
 import re
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,7 +18,6 @@ from app.schemas.service import (
     ServiceUpdate,
 )
 from app.core.response_cache import ResponseCache
-from app.core.redis import get_redis_client
 
 
 router = APIRouter(prefix="/organizations/{organization_id}/services", tags=["Services"])
@@ -99,6 +98,7 @@ async def update_service(
     organization_id: UUID,
     service_id: UUID,
     payload: ServiceUpdate,
+    request: Request,
     session: AsyncSession = Depends(get_database_session),
     current_user: User = Depends(get_current_user),
 ):
@@ -110,7 +110,7 @@ async def update_service(
     await session.commit()
     await session.refresh(service)
     if {"cache_enabled", "cache_ttl_seconds", "max_cacheable_response_bytes"} & set(updates):
-        redis_client = get_redis_client()
+        redis_client = request.app.state.redis_client
         await ResponseCache(redis_client).invalidate_service(organization_id, service_id)
     return service
 
@@ -119,6 +119,7 @@ async def update_service(
 async def deactivate_service(
     organization_id: UUID,
     service_id: UUID,
+    request: Request,
     session: AsyncSession = Depends(get_database_session),
     current_user: User = Depends(get_current_user),
 ):
@@ -126,7 +127,7 @@ async def deactivate_service(
     service = await get_tenant_service(session, organization_id, service_id)
     service.is_active = False
     await session.commit()
-    redis_client = get_redis_client()
+    redis_client = request.app.state.redis_client
     await ResponseCache(redis_client).invalidate_service(organization_id, service_id)
 
 
@@ -134,12 +135,13 @@ async def deactivate_service(
 async def invalidate_service_cache(
     organization_id: UUID,
     service_id: UUID,
+    request: Request,
     session: AsyncSession = Depends(get_database_session),
     current_user: User = Depends(get_current_user),
 ):
     await require_membership(organization_id, OrganizationRole.ADMIN, current_user, session)
     await get_tenant_service(session, organization_id, service_id)
-    await ResponseCache(get_redis_client()).invalidate_service(organization_id, service_id)
+    await ResponseCache(request.app.state.redis_client).invalidate_service(organization_id, service_id)
 
 
 @router.post("/{service_id}/instances", response_model=ServiceInstanceResponse, status_code=status.HTTP_201_CREATED)

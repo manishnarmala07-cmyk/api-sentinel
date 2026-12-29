@@ -9,8 +9,10 @@ from sqlalchemy import (
     Enum as SQLEnum,
     ForeignKey,
     Integer,
+    Index,
     String,
     Text,
+    Uuid,
     UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -214,3 +216,28 @@ class RateLimitPolicy(Base, UUIDMixin, TimestampMixin):
         CheckConstraint("time_window_seconds > 0", name="ck_policy_window_positive"),
         CheckConstraint("refill_rate IS NULL OR refill_rate > 0", name="ck_policy_refill_positive"),
     )
+
+
+class RequestEventRecord(Base, UUIDMixin):
+    __tablename__ = "request_events"
+    __table_args__ = (
+        UniqueConstraint("event_id", name="uq_request_events_event_id"),
+        Index("ix_request_events_timestamp", "timestamp"),
+        Index("ix_request_events_tenant_timestamp", "tenant_id", "timestamp"),
+    )
+
+    event_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    request_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    tenant_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    service_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    endpoint: Mapped[str] = mapped_column(String(512), nullable=False)
+    method: Mapped[str] = mapped_column(String(16), nullable=False)
+    status_code: Mapped[int] = mapped_column(Integer, nullable=False)
+    latency_ms: Mapped[int] = mapped_column(Integer, nullable=False)
+    upstream_latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cache_hit: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    rate_limited: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    instance_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    retry_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    error_category: Mapped[str | None] = mapped_column(String(100), nullable=True)

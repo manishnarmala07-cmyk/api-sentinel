@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+import time
 from uuid import uuid4
 
 from fastapi import FastAPI, Request
@@ -20,7 +21,9 @@ from app.core.redis import close_redis, get_redis_client
 from app.core.http_client import create_http_client
 from app.core.health_monitor import HealthMonitor
 from app.core.database import get_session_factory
+from app.core.request_events import build_request_event, publish_request_event
 from app.api.routes.gateway import router as gateway_router
+from app.api.routes.analytics import router as analytics_router
 
 
 settings = get_settings()
@@ -38,6 +41,8 @@ async def lifespan(app: FastAPI):
         http_client=app.state.http_client,
         interval_seconds=settings.gateway_health_interval_seconds,
     )
+    app.state.analytics_session_factory = get_session_factory()
+    app.state.request_event_mode = settings.request_event_mode
     app.state.health_monitor.start()
     logger.info("Application startup", extra={"app_name": settings.app_name})
     yield
@@ -62,9 +67,46 @@ app = FastAPI(
 async def request_context_middleware(request: Request, call_next):
     correlation_id = request.headers.get("X-Correlation-ID") or str(uuid4())
     request.state.correlation_id = correlation_id
+    request.state.started_at = time.monotonic()
+    request.state.retry_count = 0
+    request.state.upstream_latency_ms = None
+    request.state.rate_limited = False
+
+    async def publish_event(status_code: int, cache_hit: bool = False) -> None:
+        if not request.url.path.startswith("/gateway/"):
+            return
+        event = build_request_event(request, status_code, cache_hit=cache_hit)
+        try:
+            await publish_request_event(
+                event,
+                mode=getattr(
+                    request.app.state,
+                    "request_event_mode",
+                    settings.request_event_mode,
+                ),
+                redis=getattr(request.app.state, "redis_client", None),
+                session_factory=getattr(
+                    request.app.state,
+                    "analytics_session_factory",
+                    get_session_factory(),
+                ),
+                stream_maxlen=settings.request_event_stream_maxlen,
+            )
+        except Exception:
+            logger.exception(
+                "Request event publication failed",
+                extra={
+                    "correlation_id": correlation_id,
+                    "error_category": "request_event_publish_failed",
+                },
+            )
 
     try:
         response = await call_next(request)
+        await publish_event(
+            response.status_code,
+            cache_hit=response.headers.get("X-Cache") == "HIT",
+        )
         logger.info(
             "Request completed",
             extra={
@@ -77,6 +119,7 @@ async def request_context_middleware(request: Request, call_next):
         response.headers["X-Correlation-ID"] = correlation_id
         return response
     except Exception:
+        await publish_event(500)
         logger.exception(
             "Request failed",
             extra={
@@ -145,3 +188,4 @@ app.include_router(api_keys_router, prefix="/api/v1")
 app.include_router(services_router, prefix="/api/v1")
 app.include_router(rate_limit_policies_router, prefix="/api/v1")
 app.include_router(gateway_router)
+app.include_router(analytics_router, prefix="/api/v1")
